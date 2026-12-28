@@ -64,6 +64,7 @@ final class Ui {
                 case "shield":path.moveTo(12,2);path.lineTo(21,6);path.lineTo(20,14);path.quadTo(18,19,12,22);path.quadTo(6,19,4,14);path.lineTo(3,6);path.close();canvas.drawPath(path,p);canvas.drawLine(8,12,11,15,p);canvas.drawLine(11,15,16,9,p);break;
                 case "search":canvas.drawCircle(10,10,6,p);canvas.drawLine(15,15,21,21,p);break;
                 case "clock":canvas.drawCircle(12,12,9,p);canvas.drawLine(12,6,12,12,p);canvas.drawLine(12,12,16,14,p);break;
+                case "hourglass":canvas.drawLine(6,3,18,3,p);canvas.drawLine(6,21,18,21,p);path.moveTo(7,3);path.lineTo(7,7);path.lineTo(12,12);path.lineTo(17,7);path.lineTo(17,3);path.moveTo(7,21);path.lineTo(7,17);path.lineTo(12,12);path.lineTo(17,17);path.lineTo(17,21);canvas.drawPath(path,p);break;
                 case "grid":canvas.drawRoundRect(3,3,10,10,2,2,p);canvas.drawRoundRect(14,3,21,10,2,2,p);canvas.drawRoundRect(3,14,10,21,2,2,p);canvas.drawRoundRect(14,14,21,21,2,2,p);break;
                 default:canvas.drawCircle(12,12,8,p);
             }canvas.restore();

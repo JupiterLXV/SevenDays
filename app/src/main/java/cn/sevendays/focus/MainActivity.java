@@ -26,7 +26,7 @@ public final class MainActivity extends Activity {
     private OrbitHome orbitHome;private boolean plainHome,uiStarted;private String orbitSelectedPkg="";private Dialog ruleDialog;private Runnable ruleDetailTick;
     private static final long ORBIT_RELEASE_DELAY_MS=1200;
     private LinearLayout page,root,listContainer,alertBox;private ScrollView scroll;private FrameLayout stage;
-    private TextView status,totalTime,alertText,alertAction,taskState,noticeState,warningState,deviceTitle,deviceRom,serviceState,batteryState,policyError,diagnosticText;
+    private TextView status,totalTime,alertText,alertAction,taskState,noticeState,warningState,exitModeState,deviceTitle,deviceRom,serviceState,batteryState,policyError,diagnosticText;
     private Dialog diagnosticDialog,pickerDialog,batchDialog,editor;private boolean continueToAccessibility;
     private final LinkedHashMap<String,HomeRow> homeRows=new LinkedHashMap<>();private String expandedPkg="",draggingPkg="";private int dragScroll;
     private final Handler handler=new Handler(Looper.getMainLooper());private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -101,7 +101,7 @@ public final class MainActivity extends Activity {
         old.dispose();
     }
     private void render(){
-        releaseOrbitHome();Ui.theme(this);if(root!=null)root.animate().cancel();homeRows.clear();taskState=noticeState=warningState=serviceState=batteryState=policyError=deviceTitle=deviceRom=status=totalTime=null;
+        releaseOrbitHome();Ui.theme(this);if(root!=null)root.animate().cancel();homeRows.clear();taskState=noticeState=warningState=exitModeState=serviceState=batteryState=policyError=deviceTitle=deviceRom=status=totalTime=null;
         if(!store.book.rules.containsKey(expandedPkg))expandedPkg="";
         root=Ui.column(this);root.setBackgroundColor(Ui.BG);root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);scroll.setVerticalScrollBarEnabled(false);page=Ui.column(this);page.setPadding(dp(20),dp(18),dp(20),dp(20));scroll.addView(page);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -166,7 +166,7 @@ public final class MainActivity extends Activity {
     private void renderDevice(){
         LinearLayout heading=Ui.row(this);heading.addView(iconButton("back","返回首页",()->switchTab(0)),new LinearLayout.LayoutParams(dp(48),dp(48)));Ui.gap(heading,6);heading.addView(Ui.bold(this,"设备与权限",23));page.addView(heading);Ui.space(page,18);
         LinearLayout info=Ui.card(this);LinearLayout line=Ui.row(this);LinearLayout mark=Ui.column(this);mark.setGravity(Gravity.CENTER);mark.setBackground(Ui.shape(Ui.SOFT,dp(14)));mark.addView(new Ui.Icon(this,"phone",Ui.GREEN),new LinearLayout.LayoutParams(dp(26),dp(26)));line.addView(mark,new LinearLayout.LayoutParams(dp(48),-2));Ui.gap(line,12);LinearLayout titles=Ui.column(this);deviceTitle=Ui.bold(this,device.title(),19);titles.addView(deviceTitle);Ui.space(titles,6);titles.addView(Ui.text(this,"Android "+device.android,12,Ui.MUTED));line.addView(titles,new LinearLayout.LayoutParams(0,-2,1));info.addView(line);Ui.space(info,17);Ui.divider(info);Ui.space(info,13);deviceRom=Ui.text(this,device.rom(),12,Ui.MUTED);info.addView(deviceRom);Ui.space(info,7);info.addView(Ui.text(this,"系统型号  "+device.model,12,Ui.MUTED));Ui.space(info,7);info.addView(Ui.text(this,"安全补丁  "+(device.patch.isEmpty()?"未公开":device.patch),12,Ui.MUTED));Ui.space(info,14);info.addView(Ui.button(this,"设备信息",false,this::deviceDetails));page.addView(info);Ui.space(page,22);
-        page.addView(Ui.bold(this,"运行状态",18));Ui.space(page,11);LinearLayout checks=Ui.card(this);serviceState=settingRow(checks,"shield","无障碍服务","",this::permissions);Ui.divider(checks);noticeState=settingRow(checks,"shield","持续保护通知","",this::notificationGuide);Ui.divider(checks);taskState=settingRow(checks,"phone","最近任务卡片","",this::taskGuide);Ui.divider(checks);warningState=settingRow(checks,"clock","额度即将用完提醒","",this::warningGuide);Ui.divider(checks);batteryState=settingRow(checks,"clock","系统电池优化","",this::batteryGuide);Ui.divider(checks);settingRow(checks,"phone",device.vivo?"iQOO / vivo 后台设置":"后台与自启动","需手动确认",this::vendorGuide);Ui.divider(checks);settingRow(checks,"clock","运行诊断","服务事件与退出记录",this::diagnosticDetails);page.addView(checks);Ui.space(page,22);
+        page.addView(Ui.bold(this,"运行状态",18));Ui.space(page,11);LinearLayout checks=Ui.card(this);serviceState=settingRow(checks,"shield","无障碍服务","",this::permissions);Ui.divider(checks);noticeState=settingRow(checks,"shield","持续保护通知","",this::notificationGuide);Ui.divider(checks);taskState=settingRow(checks,"phone","最近任务卡片","",this::taskGuide);Ui.divider(checks);warningState=settingRow(checks,"clock","额度即将用完提醒","",this::warningGuide);Ui.divider(checks);exitModeState=settingRow(checks,"hourglass","到限退场方式","",this::exitModeGuide);Ui.divider(checks);batteryState=settingRow(checks,"clock","系统电池优化","",this::batteryGuide);Ui.divider(checks);settingRow(checks,"phone",device.vivo?"iQOO / vivo 后台设置":"后台与自启动","需手动确认",this::vendorGuide);Ui.divider(checks);settingRow(checks,"clock","运行诊断","服务事件与退出记录",this::diagnosticDetails);page.addView(checks);Ui.space(page,22);
         LinearLayout appearance=Ui.card(this);settingRow(appearance,"grid","外观主题",orbitThemeName(),()->{switchTab(0);if(orbitHome!=null)orbitHome.themePicker();else nativeThemePicker();});page.addView(appearance);Ui.space(page,22);
         LinearLayout protection=Ui.card(this);protection.addView(Ui.bold(this,"保护模式",16));Ui.space(protection,8);protection.addView(Ui.text(this,PolicyOps.enabled(this)?"增强模式已启用。":"普通模式可在系统中关闭、清除数据或卸载。",12,Ui.MUTED));Ui.space(protection,13);protection.addView(Ui.button(this,"模式说明",false,this::help));page.addView(protection);Ui.space(page,16);
         policyError=Ui.text(this,"",12,Ui.AMBER);page.addView(policyError);Ui.space(page,10);TextView footer=Ui.text(this,DeviceInfo.appTitle(this),11,Ui.MUTED);footer.setGravity(Gravity.CENTER);page.addView(footer);
@@ -206,7 +206,7 @@ public final class MainActivity extends Activity {
             String message=protectionMessage(protection);
             label(alertText,message);label(alertAction,protection.action);alertBox.setContentDescription(message+"，"+protection.action);
         }
-        if(serviceState!=null)serviceState.setText(GuardService.status(this));if(taskState!=null)taskState.setText(TaskPresentation.excluded(this)?"隐藏":"显示");if(noticeState!=null)noticeState.setText(ProtectionService.running?(ProtectionService.notificationVisible(this)?"已运行":"服务已运行 · 系统通知未允许"):store.prefs.getBoolean("persistent_notice",false)?"已选择 · 当前未运行":"未启用");if(warningState!=null)warningState.setText(store.prefs.getBoolean("quota_warning",false)?QuotaWarnings.visible(this)?"已启用 · 剩余 5 / 1 分钟提醒":"已选择 · 系统通知未允许":"未启用");if(batteryState!=null)batteryState.setText(batteryExempt()?"已忽略系统电池优化":"尚未忽略 · 查看设置");if(policyError!=null){String error=store.corrupt?"规则读取异常，原数据已保留":!store.writeError.isEmpty()?store.writeError:PolicyOps.error;policyError.setText(error);policyError.setVisibility(error.isEmpty()?View.GONE:View.VISIBLE);}if(diagnosticDialog!=null&&diagnosticDialog.isShowing()&&diagnosticText!=null)diagnosticText.setText(Diagnostics.report(this,device));updateDraftPreview(now);updateDevice();if(ruleDetailTick!=null)ruleDetailTick.run();updateOrbit(now,protection);}
+        if(serviceState!=null)serviceState.setText(GuardService.status(this));if(taskState!=null)taskState.setText(TaskPresentation.excluded(this)?"隐藏":"显示");if(noticeState!=null)noticeState.setText(ProtectionService.running?(ProtectionService.notificationVisible(this)?"已运行":"服务已运行 · 系统通知未允许"):store.prefs.getBoolean("persistent_notice",false)?"已选择 · 当前未运行":"未启用");if(warningState!=null)warningState.setText(store.prefs.getBoolean("quota_warning",false)?QuotaWarnings.visible(this)?"已启用 · 剩余 5 / 1 分钟提醒":"已选择 · 系统通知未允许":"未启用");if(exitModeState!=null)exitModeState.setText(GuardService.autoReturnEnabled(this)?"自动温和回桌面":"停留拦截页手动返回");if(batteryState!=null)batteryState.setText(batteryExempt()?"已忽略系统电池优化":"尚未忽略 · 查看设置");if(policyError!=null){String error=store.corrupt?"规则读取异常，原数据已保留":!store.writeError.isEmpty()?store.writeError:PolicyOps.error;policyError.setText(error);policyError.setVisibility(error.isEmpty()?View.GONE:View.VISIBLE);}if(diagnosticDialog!=null&&diagnosticDialog.isShowing()&&diagnosticText!=null)diagnosticText.setText(Diagnostics.report(this,device));updateDraftPreview(now);updateDevice();if(ruleDetailTick!=null)ruleDetailTick.run();updateOrbit(now,protection);}
     private Dialog sheet(String title,LinearLayout body){return sheet(title,body,null);}
     private Dialog sheet(String title,LinearLayout body,View footer){return sheet(title,body,null,footer);}
     private Dialog sheet(String title,LinearLayout body,View top,View footer){
@@ -331,7 +331,7 @@ public final class MainActivity extends Activity {
     private String orbitThemeName(){String id=store.prefs.getString("orbit_theme","saturn");return id.equals("star")?"星轨":id.equals("aurora")?"极光":"土星环";}
     private void applyOrbitTheme(String id){
         if(!id.equals("saturn")&&!id.equals("star")&&!id.equals("aurora"))return;
-        store.prefs.edit().putString("orbit_theme",id).apply();Ui.theme(this);
+        store.prefs.edit().putString("orbit_theme",id).apply();Ui.theme(this);GuardService.invalidateTheme();
         if(root!=null)root.setBackgroundColor(Ui.BG);if(orbitHome!=null)orbitHome.setBackgroundColor(Ui.BG);
         getWindow().setStatusBarColor(Ui.BG);getWindow().setNavigationBarColor(Ui.BG);updateValues();
     }
@@ -378,6 +378,15 @@ public final class MainActivity extends Activity {
     }
 
     private void warningGuide(){LinearLayout body=Ui.column(this);body.addView(Ui.text(this,"每天每个应用在剩余 5 分钟、1 分钟时各提醒一次。提醒不会延长额度，也不会盖住正在使用的界面。",14,Ui.INK));Ui.space(body,12);body.addView(Ui.text(this,"额度不超过 5 分钟时不发 5 分钟提醒；不超过 1 分钟时不发 1 分钟提醒。系统可能延迟或隐藏通知，额度用完仍会按规则拦截。",12,Ui.MUTED));Ui.space(body,20);final Dialog[] d=new Dialog[1];body.addView(Ui.button(this,"启用额度提醒",true,()->{store.prefs.edit().putBoolean("quota_warning",true).apply();d[0].dismiss();if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},7011);else QuotaWarnings.update(this,store.book);updateValues();}));Ui.space(body,10);body.addView(Ui.button(this,"系统通知设置",false,()->openSettings(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()))));Ui.space(body,10);body.addView(Ui.button(this,"关闭额度提醒",false,()->{store.prefs.edit().putBoolean("quota_warning",false).apply();QuotaWarnings.update(this,store.book);d[0].dismiss();updateValues();}));d[0]=sheet("额度提醒",body);}
+    private void exitModeGuide(){
+        LinearLayout body=Ui.column(this);
+        body.addView(Ui.text(this,"使用中刚好耗尽额度时，自动柔和回桌面会先以幕布柔和淡入并暂停媒体声，在后台切回桌面后再淡出幕布并显示轻量收尾提示；再次误触打开已到限应用时，仍会停留拦截页。",14,Ui.INK));Ui.space(body,14);
+        body.addView(Ui.text(this,"两种方式都使用硬件加速幕布掩护退场，避免返回桌面时原应用闪回或掉帧。",12,Ui.MUTED));Ui.space(body,20);
+        final Dialog[] d=new Dialog[1];
+        body.addView(Ui.button(this,"自动温和回桌面（推荐）",true,()->{store.prefs.edit().putBoolean("auto_return_home",true).apply();d[0].dismiss();updateValues();toast("已设为到限自动温和回桌面");}));Ui.space(body,10);
+        body.addView(Ui.button(this,"停留拦截页手动返回",false,()->{store.prefs.edit().putBoolean("auto_return_home",false).apply();d[0].dismiss();updateValues();toast("已设为停留拦截页手动返回");}));
+        d[0]=sheet("到限退场方式",body);
+    }
     private int parseMinutes(String value,int fallback){try{return Integer.parseInt(value);}catch(NumberFormatException e){return fallback;}}
 
     private boolean mutate(java.util.function.Consumer<RuleBook> action){

@@ -6,30 +6,53 @@ import android.app.job.*;
 import android.content.*;
 import android.os.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 final class PolicyOps {
+    private static final ExecutorService EXECUTOR=Executors.newSingleThreadExecutor(r->new Thread(r,"SevenDays-policy"));
     static ComponentName admin(Context c){return new ComponentName(c,AdminReceiver.class);}
     static DevicePolicyManager manager(Context c){return (DevicePolicyManager)c.getSystemService(Context.DEVICE_POLICY_SERVICE);}
     static boolean owner(Context c){try{DevicePolicyManager d=manager(c);return d!=null&&d.isDeviceOwnerApp(c.getPackageName());}catch(RuntimeException e){Diagnostics.event(c,"设备管理状态读取失败",e);return false;}}
-    static boolean enabled(Context c){return owner(c)&&Store.get(c).prefs.getBoolean("owner_enabled",false);}
-    static String error="";
+    static boolean enabled(Context c){return Store.get(c).prefs.getBoolean("owner_enabled",false)&&owner(c);}
+    static volatile String error="";
     static void sync(Context c,boolean monitorAlive) {try{syncInternal(c,monitorAlive);}catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(c,error,e);}}
+    static void syncAsync(Context c,boolean monitorAlive) {
+        try {
+            Store s=Store.get(c);
+            if(!s.prefs.getBoolean("owner_enabled",false))return;
+            if(s.corrupt){error="规则异常，保留现有管理策略";return;}
+            long now=s.now();boolean locked=s.book.anyLocked(now);
+            Set<String> want=new HashSet<>(), protect=new HashSet<>();
+            for(RuleBook.Rule r:s.book.rules.values()){
+                if(s.book.blocked(r.pkg)||!monitorAlive)want.add(r.pkg);
+                if(s.book.locked(r.pkg,now))protect.add(r.pkg);
+            }
+            if(locked)protect.add(c.getPackageName());
+            Context app=c.getApplicationContext();
+            EXECUTOR.execute(()->{try{applySnapshot(app,want,protect,locked);}catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(app,error,e);}});
+        } catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(c,error,e);}
+    }
     private static void syncInternal(Context c,boolean monitorAlive) {
         if(!enabled(c))return;
         Store s=Store.get(c);if(s.corrupt){error="规则异常，保留现有管理策略";return;}long now=s.now();boolean locked=s.book.anyLocked(now);
-        DevicePolicyManager d=manager(c);ComponentName a=admin(c);
         Set<String> want=new HashSet<>(), protect=new HashSet<>();
         for(RuleBook.Rule r:s.book.rules.values()){
             if(s.book.blocked(r.pkg)||!monitorAlive)want.add(r.pkg);
             if(s.book.locked(r.pkg,now))protect.add(r.pkg);
         }
         if(locked)protect.add(c.getPackageName());
-        Set<String> previous=new HashSet<>(s.prefs.getStringSet("suspended",Collections.emptySet()));
-        Set<String> oldProtect=new HashSet<>(s.prefs.getStringSet("protected",Collections.emptySet()));
+        applySnapshot(c,want,protect,locked);
+    }
+    private static synchronized void applySnapshot(Context c,Set<String> want,Set<String> protect,boolean locked) {
+        SharedPreferences prefs=c.getSharedPreferences("policy_v1",Context.MODE_PRIVATE);
+        if(!prefs.getBoolean("owner_enabled",false)||!owner(c))return;
+        DevicePolicyManager d=manager(c);ComponentName a=admin(c);
+        Set<String> previous=new HashSet<>(prefs.getStringSet("suspended",Collections.emptySet()));
+        Set<String> oldProtect=new HashSet<>(prefs.getStringSet("protected",Collections.emptySet()));
         // Write intent before system calls so recovery can undo a partially applied operation.
         Set<String> journal=new HashSet<>(previous);journal.addAll(want);
         Set<String> journalProtect=new HashSet<>(oldProtect);journalProtect.addAll(protect);
-        s.prefs.edit().putStringSet("suspended",journal).putStringSet("protected",journalProtect).commit();
+        prefs.edit().putStringSet("suspended",journal).putStringSet("protected",journalProtect).commit();
         try {
             Set<String> release=new HashSet<>(previous);release.removeAll(want);
             List<String> failures=new ArrayList<>();
@@ -46,7 +69,7 @@ final class PolicyOps {
                 if(Build.VERSION.SDK_INT<30)d.setAutoTimeRequired(a,false);
             }
             if(!failures.isEmpty())throw new IllegalStateException("系统未能挂起/恢复部分应用："+String.join(", ",failures));
-            s.prefs.edit().putStringSet("suspended",want).putStringSet("protected",protect).commit();
+            prefs.edit().putStringSet("suspended",want).putStringSet("protected",protect).commit();
             error="";
         }catch(RuntimeException e){error="增强保护未完整生效："+e.getMessage();}
     }

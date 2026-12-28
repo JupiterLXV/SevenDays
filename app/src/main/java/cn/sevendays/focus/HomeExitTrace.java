@@ -1,6 +1,6 @@
 package cn.sevendays.focus;
 
-/** One local observation of an exit button press. Never controls the blocking policy. */
+/** One local observation of an exit transition. Never controls the blocking policy. */
 final class HomeExitTrace {
     enum Result {
         WAITING("等待桌面窗口"),
@@ -15,13 +15,28 @@ final class HomeExitTrace {
     }
 
     final long startedAt, wallAt;
-    long overlayMillis = -1, requestDelayMillis = -1, requestMillis = -1, desktopMillis = -1;
+    final boolean automatic;
+    long overlayMillis = -1, requestDelayMillis = -1, requestMillis = -1, desktopMillis = -1, curtainFadeMillis = -1;
+    int windowReadsDuringExit;
     boolean overlayRequestOk;
     Result result = Result.WAITING;
 
     HomeExitTrace(long startedAt, long wallAt) {
+        this(startedAt, wallAt, false);
+    }
+
+    HomeExitTrace(long startedAt, long wallAt, boolean automatic) {
         this.startedAt = startedAt;
         this.wallAt = wallAt;
+        this.automatic = automatic;
+    }
+
+    void recordWindowRead() {
+        if (result == Result.WAITING) windowReadsDuringExit++;
+    }
+
+    void curtainFadeStarted(long at) {
+        if (curtainFadeMillis < 0 && at >= startedAt) curtainFadeMillis = at - startedAt;
     }
 
     void overlayRemoved(long at, boolean ok) {

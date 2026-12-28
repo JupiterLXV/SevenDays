@@ -4,13 +4,32 @@ import android.content.*;
 import android.net.Uri;
 import android.service.notification.StatusBarNotification;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 /** Optional standard notifications; no extra screen overlay or quota extension. */
 final class QuotaWarnings {
     static final String CHANNEL="quota_warning",PREFIX="quota:";
-    private static boolean channelReady,cleanupNeeded=true;
+    private static final ExecutorService EXECUTOR=Executors.newSingleThreadExecutor(r->new Thread(r,"SevenDays-warnings"));
+    private static final AtomicBoolean PENDING=new AtomicBoolean();
+    private static volatile boolean channelReady,cleanupNeeded=true;
     static boolean visible(Context c){try{NotificationManager m=c.getSystemService(NotificationManager.class);NotificationChannel ch=m.getNotificationChannel(CHANNEL);return m.areNotificationsEnabled()&&(ch==null||ch.getImportance()!=0);}catch(RuntimeException e){return false;}}
-    static void update(Context c,RuleBook book){try{
-        Store s=Store.get(c);boolean requested=s.prefs.getBoolean("quota_warning",false);
+    static void updateAsync(Context c,RuleBook book){
+        try{
+            Store s=Store.get(c);boolean requested=s.prefs.getBoolean("quota_warning",false);
+            if(!requested&&!cleanupNeeded)return;
+            if(!PENDING.compareAndSet(false,true))return;
+            final RuleBook snapshot=book.copy();final boolean corrupt=s.corrupt;final Context app=c.getApplicationContext();
+            EXECUTOR.execute(()->{try{updateInternal(app,snapshot,requested,corrupt);}finally{PENDING.set(false);}});
+        }catch(RuntimeException e){PENDING.set(false);Diagnostics.event(c,"额度提醒不可用，计时拦截继续",e);}
+    }
+    static void update(Context c,RuleBook book){
+        try{
+            Store s=Store.get(c);boolean requested=s.prefs.getBoolean("quota_warning",false);
+            if(!requested&&!cleanupNeeded)return;
+            updateInternal(c,book,requested,s.corrupt);
+        }catch(RuntimeException e){Diagnostics.event(c,"额度提醒不可用，计时拦截继续",e);}
+    }
+    private static synchronized void updateInternal(Context c,RuleBook book,boolean requested,boolean corrupt){try{
         // Disabled by default: after one cleanup, do not call the notification service every second.
         if(!requested&&!cleanupNeeded)return;
         NotificationManager m=c.getSystemService(NotificationManager.class);boolean enabled=requested&&visible(c);
@@ -19,7 +38,7 @@ final class QuotaWarnings {
             String p=n.getTag().substring(PREFIX.length());RuleBook.Rule r=book.rules.get(p);if(!enabled||r==null||book.blocked(p)||n.getNotification().extras.getLong("quota_day",Long.MIN_VALUE)!=book.day||book.remaining(p)>n.getNotification().extras.getInt("quota_threshold",0)*60000L)m.cancel(n.getTag(),7011);
         }
         cleanupNeeded=requested;
-        if(!enabled||s.corrupt)return;android.content.SharedPreferences prefs=c.getSharedPreferences("quota_warnings_v1",0);Set<String> seen=new HashSet<>(prefs.getStringSet("seen",Collections.emptySet()));
+        if(!enabled||corrupt)return;android.content.SharedPreferences prefs=c.getSharedPreferences("quota_warnings_v1",0);Set<String> seen=new HashSet<>(prefs.getStringSet("seen",Collections.emptySet()));
         if(prefs.getLong("day",Long.MIN_VALUE)!=book.day)seen.clear();boolean changed=false;
         for(RuleBook.Rule r:book.rules.values()){
             long remaining=book.remaining(r.pkg);int threshold=WarningPolicy.threshold(r.minutes,remaining);String key=WarningPolicy.key(r.pkg,book.day,threshold);if(threshold==0||seen.contains(key))continue;

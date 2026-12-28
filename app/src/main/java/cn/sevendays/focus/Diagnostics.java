@@ -74,12 +74,14 @@ final class Diagnostics {
         b.append("\n\n本次进程的操作耗时（不是帧率）：\n窗口查询：后台执行 · 最近 ").append(millis(windowReadMillis)).append(" · 最长 ").append(millis(maxWindowReadMillis));
         HomeExitTrace exit=homeExit;
         if(exit==null)b.append("\n返回桌面：暂无记录");
-        else b.append("\n返回桌面（").append(time(exit.wallAt)).append("）：").append(exit.result.label)
-            .append("\n按下 → 遮挡移除请求返回：").append(millis(exit.overlayMillis))
-            .append(exit.overlayMillis>=0&&!exit.overlayRequestOk?" · 移除请求异常":"")
-            .append("\n按下 → 发出返回请求：").append(millis(exit.requestDelayMillis))
+        else b.append("\n返回桌面（").append(time(exit.wallAt)).append(exit.automatic?" · 自动柔和退场":" · 手动点击").append("）：").append(exit.result.label)
+            .append("\n触发 → 发出返回请求：").append(millis(exit.requestDelayMillis))
             .append("\n系统返回请求耗时：").append(millis(exit.requestMillis))
-            .append("\n按下 → 确认桌面窗口：").append(millis(exit.desktopMillis))
+            .append("\n触发 → 确认桌面窗口：").append(millis(exit.desktopMillis))
+            .append("\n触发 → 幕布开始淡出：").append(millis(exit.curtainFadeMillis))
+            .append("\n触发 → 遮挡彻底移除：").append(millis(exit.overlayMillis))
+            .append(exit.overlayMillis>=0&&!exit.overlayRequestOk?" · 移除请求异常":"")
+            .append("\n退场期间窗口查询次数：").append(exit.windowReadsDuringExit)
             .append("\n窗口确认不代表动画已完成。");
         return b.append("\n\n").append(timeline(c)).append("\n\n").append(advice(c,auth)).append("\n最近运行事件（最多 40 条）：\n").append(events(c)).toString();
     }

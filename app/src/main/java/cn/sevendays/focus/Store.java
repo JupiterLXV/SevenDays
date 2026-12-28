@@ -13,10 +13,11 @@ final class Store {
     final RuleBook book=new RuleBook();final SharedPreferences prefs;final PolicyDatabase database;
     private final Context context;private final ExecutorService disk=Executors.newSingleThreadExecutor();
     private final SnapshotCadence cadence=new SnapshotCadence();
-    private long logical,elapsed,wall;private int boot;boolean corrupt;
+    private long logical,elapsed,wall;private int boot;private final int currentBoot;boolean corrupt;
     volatile String writeError="";private Future<?> pending;
     Store(Context c){context=c;prefs=c.getSharedPreferences("policy_v1",0);database=new PolicyDatabase(c);
-        long real=System.currentTimeMillis();logical=wall=real;elapsed=SystemClock.elapsedRealtime();boot=bootCount();
+        currentBoot=Settings.Global.getInt(context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
+        long real=System.currentTimeMillis();logical=wall=real;elapsed=SystemClock.elapsedRealtime();boot=currentBoot;
         boolean existed=c.getDatabasePath("policy_v2.db").exists();
         try{String raw=database.read();
             if(raw!=null){JSONObject all=new JSONObject(raw);if(all.getInt("schema")!=2)throw new JSONException("未知规则格式");readClock(all);book.replaceFrom(decode(all.getJSONObject("book")));}
@@ -27,7 +28,7 @@ final class Store {
         }catch(Exception e){corrupt=true;Diagnostics.event(c,"规则读取失败，保留原数据",e);}
     }
     private void readClock(JSONObject o)throws JSONException{logical=o.getLong("logical");elapsed=o.getLong("elapsed");wall=o.getLong("wall");boot=o.getInt("boot");}
-    private int bootCount(){return Settings.Global.getInt(context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);}
+    private int bootCount(){return currentBoot;}
     long now(){long e=SystemClock.elapsedRealtime(),w=System.currentTimeMillis();int b=bootCount();logical=RuleBook.advance(logical,elapsed,e,boot,b,wall,w);elapsed=e;wall=w;boot=b;book.rollover(logical);return logical;}
     static RuleBook decode(JSONObject o)throws JSONException{
         RuleBook b=new RuleBook();b.zone=o.getString("zone");java.time.ZoneId.of(b.zone);b.day=o.getLong("day");JSONArray rules=o.getJSONArray("rules");
