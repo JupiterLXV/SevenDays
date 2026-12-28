@@ -1,0 +1,168 @@
+name: Build and Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.6.8; defaults to app/build.gradle versionName)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Publish as pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run pure-Java unit test suites
+        run: |
+          mkdir -p build-tests
+          PURE=(
+            BandScale.java BatchRules.java DeviceIdentity.java DisplayOrder.java
+            HomeExitTrace.java HomeTransition.java ProtectionRunState.java RuleBook.java
+            SheetPhysics.java SnapshotCadence.java WarningPolicy.java WindowPolicy.java
+            WindowReadQueue.java
+          )
+          SRCS=()
+          for f in "${PURE[@]}"; do
+            SRCS+=("app/src/main/java/cn/sevendays/focus/$f")
+          done
+          javac -encoding UTF-8 --release 17 -d build-tests "${SRCS[@]}" tests/*.java
+          while IFS= read -r cls_file; do
+            cls="${cls_file#build-tests/}"
+            cls="${cls%.class}"
+            cls="${cls//\//.}"
+            echo "=== Running $cls ==="
+            java -cp build-tests "$cls"
+          done < <(find build-tests -name '*Tests.class' | sort)
+          rm -rf build-tests
+
+      - name: Ensure Android SDK 35 and Build Tools 35.0.0
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build and verify APK
+        id: build
+        env:
+          KEYSTORE_B64: ${{ secrets.SEVENDAYS_KEYSTORE_BASE64 }}
+          SEVENDAYS_KEYSTORE_PASSWORD: ${{ secrets.SEVENDAYS_KEYSTORE_PASSWORD }}
+          SEVENDAYS_KEY_ALIAS: ${{ secrets.SEVENDAYS_KEY_ALIAS }}
+          SEVENDAYS_KEY_PASSWORD: ${{ secrets.SEVENDAYS_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SEVENDAYS_KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/sevendays-release.p12"
+            export SEVENDAYS_KEYSTORE="$RUNNER_TEMP/sevendays-release.p12"
+            if [ -z "$SEVENDAYS_KEY_ALIAS" ]; then
+              export SEVENDAYS_KEY_ALIAS="sevendays"
+            fi
+            SIGNED_MODE="release"
+          else
+            SIGNED_MODE="debug"
+          fi
+          python3 build-apk.py
+          APK_PATH="$(ls -1 SevenDays-*.apk | head -n 1)"
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "No APK produced by build-apk.py" >&2
+            exit 1
+          fi
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "signed_mode=$SIGNED_MODE" >> "$GITHUB_OUTPUT"
+          echo "Built $APK_PATH (mode=$SIGNED_MODE, sha256=$SHA256)"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.apk_path }}
+          path: ${{ steps.build.outputs.apk_path }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_PATH: ${{ steps.build.outputs.apk_path }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+          SIGNED_MODE: ${{ steps.build.outputs.signed_mode }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            VER="$(grep -oE "versionName '[^']+'" app/build.gradle | head -n 1 | cut -d"'" -f2)"
+            TAG="v${VER}"
+          fi
+          VERSION="${TAG#v}"
+          TITLE="SevenDays ${VERSION}"
+
+          if [ "$SIGNED_MODE" = "release" ]; then
+            SIGN_NOTE="使用仓库配置的正式签名证书打包，已有同签名旧版可直接覆盖安装，保留规则、用量和锁定时间。"
+          else
+            SIGN_NOTE="⚠️ 本次由 GitHub Actions 使用新调试签名打包（\`${APK_PATH}\`），**无法直接覆盖安装手机上不同签名的旧版（如 0.6.7）**，请先卸载旧版后再安装。如需后续在云端打同签名正式包，请在仓库 **Settings → Secrets → Actions** 中配置 \`SEVENDAYS_KEYSTORE_BASE64\` 与 \`SEVENDAYS_KEYSTORE_PASSWORD\`。"
+          fi
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ### 新版变化
+
+          - **幕布掩护退场与硬件加速**：到限拦截层启用 \`FLAG_HARDWARE_ACCELERATED\` 与透明合成，并缓存复用全屏遮挡视图；点击「回到桌面」或触发自动退场时，先保持主题色幕布盖住底层应用再发系统 HOME 请求，确认到达桌面后立即切换 \`FLAG_NOT_TOUCHABLE\`（桌面零阻塞可点）并淡出，消除原应用闪回与系统退场动画冲突。
+          - **退场静默期与手势防抖**：新增 320ms 退场静默窗抑制动画期间的 \`WindowReader\` 高频查询，收集全量 \`CATEGORY_HOME\` 桌面包名，并对底部上滑手势加入 400ms 收缩防抖。
+          - **主线程瘦身与媒体静音**：缓存 \`BOOT_COUNT\`，将 \`PolicyOps\` 与 \`QuotaWarnings\` 同步移至后台单线程；全屏拦截弹出时通过 \`AudioFocus\` 暂停底层视频/音频播放。
+          - **到限自动温和回桌面**：新增「设备与权限 → 到限退场方式」（默认开启「自动温和回桌面」），使用中耗尽额度后柔和送回桌面并在顶部弹出轻量沙漏收尾卡片；再次点开已到限应用时停留手动拦截页。运行诊断新增退场期间窗口查询次数与幕布淡出耗时打点。
+
+          ### 安装与校验
+
+          - 安装包：\`${APK_PATH}\`
+          - SHA-256：\`${SHA256}\`
+          - 最低要求 Android 8.0（API 26），不增加任何新权限。
+          - ${SIGN_NOTE}
+          EOF
+
+          FLAGS=(--title "$TITLE" --notes-file "$RUNNER_TEMP/release-notes.md")
+          if [ "$INPUT_PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          else
+            FLAGS+=(--latest)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release edit "$TAG" "${FLAGS[@]}"
+          else
+            gh release create "$TAG" "$APK_PATH" "${FLAGS[@]}"
+          fi
