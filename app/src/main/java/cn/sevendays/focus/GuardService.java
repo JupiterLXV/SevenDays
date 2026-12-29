@@ -18,13 +18,21 @@ import java.util.*;
 import java.util.concurrent.*;
 /** Policy mutation stays on the main looper; accessibility window events are coalesced. */
 public final class GuardService extends AccessibilityService {
-    private static GuardService live;private static long heartbeat;private static String fault="";
-    static boolean alive(){return live!=null&&fault.isEmpty()&&heartbeat>0&&SystemClock.elapsedRealtime()-heartbeat<5000;}
+    private static final long CHECK_FRESH_MS=5000;
+    private static volatile GuardService live;
+    private static volatile long heartbeat;
+    private static volatile String fault="";
+    static boolean isBound(){GuardService service=live;return service!=null&&service.connected;}
+    static boolean alive(){
+        long verifiedAt=heartbeat;
+        return isBound()&&fault.isEmpty()&&verifiedAt>0&&SystemClock.elapsedRealtime()-verifiedAt<CHECK_FRESH_MS;
+    }
     static boolean hasFault(){return !fault.isEmpty();}
     static String status(Context c){return alive()?"已连接 · 计时与拦截正常":status(Diagnostics.authorization(c));}
     static String status(ProtectionRunState.Authorization authorization){
         if(alive())return "已连接 · 计时与拦截正常";
         if(!fault.isEmpty())return "保护异常 · 查看运行诊断";
+        if(authorization!=ProtectionRunState.Authorization.DISABLED&&isBound())return "已连接 · 等待窗口检查";
         switch(authorization){
             case ENABLED:return "已授权 · 等待系统连接";
             case UNKNOWN:return "无障碍授权状态未确认";
@@ -39,7 +47,7 @@ public final class GuardService extends AccessibilityService {
     private final Set<String> safe=new HashSet<>(Arrays.asList("com.android.phone","com.android.server.telecom","com.android.incallui","com.android.settings"));
     private final Set<String> homePackages=new HashSet<>();
     private long last,policyTick;private volatile boolean connected;private boolean registered;private LinearLayout overlay;private WindowManager wm;
-    private String lastPolicyKey="",barrierKey="";
+    private String lastPolicyKey,barrierKey="";
     private final List<Barrier> barriers=new ArrayList<>();
     private final List<Barrier> fadingBarriers=new ArrayList<>();
     private Barrier cachedFullBarrier;private int cachedThemeBg;
@@ -72,11 +80,18 @@ public final class GuardService extends AccessibilityService {
     };
     private final Runnable dismissDesktopNotice=()->hideDesktopNotice(true);
     private final BroadcastReceiver screen=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){cancelPendingAutoExit();finishHomeExit(HomeExitTrace.Result.INTERRUPTED,SystemClock.elapsedRealtime());homeTransition.clear();exitingPkg="";handler.removeCallbacks(homeTimeout);handler.removeCallbacks(quietFallback);invalidateWindows();hideOverlayImmediate();hideDesktopNotice(false);}safeTick();}};
-    private void requestTick(){if(connected&&!changeQueued){changeQueued=true;long now=SystemClock.elapsedRealtime();handler.postDelayed(changed,Math.max(60,150-(now-lastEventTick)));}}
+    private void requestTick(){requestTick(60);}
+    private void requestTick(long minDelay){
+        if(!connected||changeQueued)return;
+        changeQueued=true;
+        long now=SystemClock.elapsedRealtime();
+        handler.postDelayed(changed,Math.max(minDelay,150-(now-lastEventTick)));
+    }
     @Override protected void onServiceConnected(){
         cancelPendingAutoExit();
         finishHomeExit(HomeExitTrace.Result.INTERRUPTED,SystemClock.elapsedRealtime());
         super.onServiceConnected();Ui.theme(this);handler.removeCallbacksAndMessages(null);if(windowReads!=null)windowReads.close();if(navigation!=null)navigation.shutdownNow();sessionId++;changeQueued=false;homeTransition.clear();exitingPkg="";shrinkingPkg="";shrinkingSince=0;lastWindows=Collections.emptyList();lastWindowsAt=0;homeInFlight=false;windowFault="";connected=true;live=this;heartbeat=0;fault="";last=0;active.clear();wm=(WindowManager)getSystemService(WINDOW_SERVICE);clearCachedBarrier();safe.add(getPackageName());
+        lastPolicyKey=null;
         try{TelecomManager t=(TelecomManager)getSystemService(TELECOM_SERVICE);if(t!=null){String dialer=t.getDefaultDialerPackage();if(dialer!=null)safe.add(dialer);}}catch(RuntimeException e){Diagnostics.event(this,"通话应用识别不可用",e);}
         resolveHomePackages();
         WindowReader reader=new WindowReader(this,safe);
@@ -104,11 +119,14 @@ public final class GuardService extends AccessibilityService {
         }catch(RuntimeException e){Diagnostics.event(this,"桌面识别不可用",e);}
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent event){
+        if(!connected||live!=this)return;
         int type=event.getEventType();
         CharSequence rawPkg=event.getPackageName();
         String pkg=rawPkg==null?"":rawPkg.toString();
-        // A desktop event handles both button/auto HOME exits and system HOME swipe gestures without polling WMS.
-        if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&!pkg.isEmpty()&&homePackages.contains(pkg)){
+        // The first desktop event completes a HOME exit or dismisses a curtain after a system gesture.
+        // Later launcher events follow normal refresh coalescing without invalidating another read.
+        if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&homePackages.contains(pkg)
+                &&(!homeTransition.source().isEmpty()||!barriers.isEmpty())){
             onDesktopReached(pkg,SystemClock.elapsedRealtime());
             return;
         }
@@ -131,10 +149,17 @@ public final class GuardService extends AccessibilityService {
         homeTransition.clear();exitingPkg="";
         handler.removeCallbacks(homeTimeout);handler.removeCallbacks(quietFallback);
         invalidateWindows();focusedPackage=launcherPkg;
-        if(!barriers.isEmpty())fadeOutAllBarriers(now);
-        if(automaticExit)showDesktopNotice(finishedSource);
-        // Refresh window snapshot once the curtain fade has settled so heartbeat and focused state stay accurate.
-        handler.removeCallbacks(changed);changeQueued=true;handler.postDelayed(changed,CURTAIN_EXIT_MS+40);
+        try{
+            if(!barriers.isEmpty())fadeOutAllBarriers(now);
+            if(automaticExit)showDesktopNotice(finishedSource);
+        }catch(RuntimeException e){
+            hideOverlayImmediate();
+            hideDesktopNotice(false);
+            Diagnostics.event(this,"桌面退场动画失败，继续检查保护状态",e);
+        }finally{
+            // Let the curtain fade before refreshing unless a check is already queued.
+            requestTick(CURTAIN_EXIT_MS+40);
+        }
     }
     private void invalidateWindows(){if(windowReads!=null)windowReads.invalidate();lastWindows=Collections.emptyList();lastWindowsAt=0;focusedPackage="";active.clear();last=0;}
     private void acceptWindows(WindowReader.Snapshot snapshot,RuntimeException error){
@@ -145,7 +170,29 @@ public final class GuardService extends AccessibilityService {
     }
     private List<WindowPolicy.Window> visible(){return SystemClock.elapsedRealtime()-lastWindowsAt<=WINDOW_FRESH_MS?lastWindows:Collections.emptyList();}
     private void safeTick(){safeTick(true);}
-    private void safeTick(boolean readWindows){if(!connected||live!=this)return;try{long now=SystemClock.elapsedRealtime();if(readWindows&&windowReads!=null&&!homeTransition.quiet(now)){if(homeTransition.active(now)&&homeExit!=null)homeExit.recordWindowRead();windowReads.request();}tick();String nextFault=windowFault.isEmpty()?Store.get(this).writeError:windowFault;if(!fault.isEmpty()&&nextFault.isEmpty())Diagnostics.event(this,"保护检查已恢复",null);fault=nextFault;long elapsed=SystemClock.elapsedRealtime();heartbeat=fault.isEmpty()&&lastWindowsAt>0&&elapsed-lastWindowsAt<5000?elapsed:0;if(heartbeat>0)Diagnostics.healthy(this);}catch(RuntimeException e){fault="检查失败";heartbeat=0;active.clear();last=0;cancelPendingAutoExit();hideOverlayImmediate();Diagnostics.event(this,"保护检查失败，下次周期重试",e);}}
+    private void safeTick(boolean readWindows){
+        if(!connected||live!=this)return;
+        try{
+            long now=SystemClock.elapsedRealtime();
+            if(readWindows&&windowReads!=null&&!homeTransition.quiet(now)){
+                if(homeTransition.active(now)&&homeExit!=null)homeExit.recordWindowRead();
+                windowReads.request();
+            }
+            tick();
+            String nextFault=windowFault.isEmpty()?Store.get(this).writeError:windowFault;
+            if(!fault.isEmpty()&&nextFault.isEmpty())Diagnostics.event(this,"保护检查已恢复",null);
+            fault=nextFault;
+            if(!fault.isEmpty())heartbeat=0;
+            else if(lastWindowsAt>heartbeat&&SystemClock.elapsedRealtime()-lastWindowsAt<CHECK_FRESH_MS){
+                heartbeat=lastWindowsAt;
+                Diagnostics.healthy(this);
+            }
+        }catch(RuntimeException e){
+            fault="检查失败";heartbeat=0;active.clear();last=0;
+            cancelPendingAutoExit();hideOverlayImmediate();
+            Diagnostics.event(this,"保护检查失败，下次周期重试",e);
+        }
+    }
     private void tick(){
         long transitionNow=SystemClock.elapsedRealtime();
         // Every entry path handles expiry, including a pulse racing the timeout callback.
@@ -212,8 +259,8 @@ public final class GuardService extends AccessibilityService {
         long now=SystemClock.elapsedRealtime();
         boolean fullScreenActive=false,deferredShrink=false;
         String autoCandidate="";
+        List<Barrier> preservedExiting=new ArrayList<>();
         try{
-            List<Barrier> preservedExiting=new ArrayList<>();
             if(!exitingPkg.isEmpty()){
                 Iterator<Barrier> it=barriers.iterator();
                 while(it.hasNext()){Barrier b=it.next();if(b.exiting&&b.pkg.equals(exitingPkg)){preservedExiting.add(b);it.remove();}}
@@ -242,6 +289,7 @@ public final class GuardService extends AccessibilityService {
             while(barriers.size()>regions.size())removeBarrierImmediate(barriers.remove(barriers.size()-1),true);
             barriers.addAll(preservedExiting);
             for(Barrier b:preservedExiting)if(!b.small)fullScreenActive=true;
+            preservedExiting.clear();
             syncOverlayRef();barrierKey=deferredShrink?"":key;
             if(fullScreenActive)pauseMediaAudio();else releaseMediaAudio();
             if(!autoCandidate.isEmpty()&&pendingAutoExitPkg.isEmpty()&&!homeInFlight&&homeTransition.source().isEmpty()){
@@ -249,7 +297,7 @@ public final class GuardService extends AccessibilityService {
                 handler.removeCallbacks(autoExitTrigger);
                 handler.postDelayed(autoExitTrigger,MotionUi.enabled(this)?AUTO_EXIT_HOLD_MS:40);
             }
-        }catch(RuntimeException e){cancelPendingAutoExit();hideOverlayImmediate();throw e;}
+        }catch(RuntimeException e){barriers.addAll(preservedExiting);cancelPendingAutoExit();hideOverlayImmediate();throw e;}
     }
     private Barrier obtainBarrier(WindowPolicy.Region region,boolean small,boolean autoMode){
         Ui.theme(this);
@@ -269,7 +317,8 @@ public final class GuardService extends AccessibilityService {
             attached=createBarrier(new WindowPolicy.Region(next.pkg,b),next.small,next.autoMode);
             wm.addView(attached.view,params(b,true));
         }
-        animateBarrierEnter(attached);
+        try{animateBarrierEnter(attached);}
+        catch(RuntimeException e){removeBarrierImmediate(attached,false);throw e;}
         return attached;
     }
     private Barrier createBarrier(WindowPolicy.Region region,boolean small,boolean autoMode){
@@ -382,15 +431,17 @@ public final class GuardService extends AccessibilityService {
         }
     }
     private void fadeOutAllBarriers(long now){
-        if(barriers.isEmpty()){syncOverlayRef();releaseMediaAudio();return;}
-        List<Barrier> toFade=new ArrayList<>(barriers);barriers.clear();barrierKey="";
-        for(Barrier b:toFade)startBarrierFadeOut(b,now);
+        for(Iterator<Barrier> it=barriers.iterator();it.hasNext();){
+            startBarrierFadeOut(it.next(),now);
+            it.remove();
+        }
+        barrierKey="";
         syncOverlayRef();
-        if(barriers.isEmpty())releaseMediaAudio();
+        releaseMediaAudio();
     }
     private void fadeOutBarriersFor(String pkg,long now){
         Iterator<Barrier> it=barriers.iterator();boolean removedAny=false;
-        while(it.hasNext()){Barrier b=it.next();if(b.pkg.equals(pkg)){it.remove();startBarrierFadeOut(b,now);removedAny=true;}}
+        while(it.hasNext()){Barrier b=it.next();if(b.pkg.equals(pkg)){startBarrierFadeOut(b,now);it.remove();removedAny=true;}}
         if(removedAny){barrierKey="";syncOverlayRef();if(barriers.isEmpty())releaseMediaAudio();}
     }
     private void startBarrierFadeOut(Barrier b,long now){
@@ -402,15 +453,26 @@ public final class GuardService extends AccessibilityService {
             syncOverlayRef();return;
         }
         // Make the curtain pass touches straight through to desktop icons immediately before fading out.
-        try{wm.updateViewLayout(b.view,params(b.box,false));}catch(RuntimeException ignored){}
+        try{wm.updateViewLayout(b.view,params(b.box,false));}
+        catch(RuntimeException e){
+            boolean ok=removeBarrierImmediate(b,false);
+            if(trace!=null)trace.overlayRemoved(SystemClock.elapsedRealtime(),ok);
+            Diagnostics.event(this,"幕布淡出不可用，直接移除遮挡",e);
+            return;
+        }
         fadingBarriers.add(b);
         b.view.animate().cancel();b.content.animate().cancel();
-        b.view.animate().alpha(0f).scaleX(1.02f).scaleY(1.02f).withLayer().setDuration(CURTAIN_EXIT_MS).setInterpolator(MotionUi.EASE).withEndAction(()->{
-            if(!fadingBarriers.remove(b))return;
-            boolean ok=removeBarrierImmediate(b,true);
-            if(trace!=null)trace.overlayRemoved(SystemClock.elapsedRealtime(),ok);
-            syncOverlayRef();
-        }).start();
+        try{
+            b.view.animate().alpha(0f).scaleX(1.02f).scaleY(1.02f).withLayer().setDuration(CURTAIN_EXIT_MS).setInterpolator(MotionUi.EASE).withEndAction(()->{
+                if(!fadingBarriers.remove(b))return;
+                boolean ok=removeBarrierImmediate(b,true);
+                if(trace!=null)trace.overlayRemoved(SystemClock.elapsedRealtime(),ok);
+                syncOverlayRef();
+            }).start();
+        }catch(RuntimeException e){
+            fadingBarriers.remove(b);
+            throw e;
+        }
     }
     private void clearFadingBarriersImmediate(){
         if(fadingBarriers.isEmpty())return;

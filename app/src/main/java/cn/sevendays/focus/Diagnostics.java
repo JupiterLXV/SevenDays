@@ -53,8 +53,9 @@ final class Diagnostics {
         if(!PolicyOps.error.isEmpty())return PolicyOps.error;
         if(GuardService.hasFault())return "保护检查异常。请保留运行诊断；服务会继续检查。";
         if(GuardService.alive())return "计时与拦截已连接。";
-        if(auth==ProtectionRunState.Authorization.UNKNOWN)return "暂时无法确认权限状态，可打开系统无障碍设置查看。";
         if(auth==ProtectionRunState.Authorization.DISABLED)return "请在系统设置开启 SevenDays 无障碍主开关。";
+        if(GuardService.isBound())return "无障碍服务已连接。若窗口检查长时间未恢复，请复制运行诊断。";
+        if(auth==ProtectionRunState.Authorization.UNKNOWN)return "暂时无法确认权限状态，可打开系统无障碍设置查看。";
         return "授权仍开启，等待系统连接。若持续未恢复，请先复制诊断，再重新开启无障碍主开关。";
     }
     private static String events(Context c){try{return c.getSharedPreferences("diagnostics_v1",0).getString("events","暂无记录");}catch(RuntimeException e){return "事件记录暂时不可用";}}

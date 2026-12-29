@@ -2,7 +2,7 @@
 
 SevenDays 是一款离线的 Android 应用限时工具。为各个应用设置每日使用额度，额度用完后会显示拦截提示。每次保存规则后，七天内不能修改或删除该规则。
 
-**当前版本：0.6.8** · [下载 APK](../../releases) · [使用说明](使用说明.md)
+**源码版本 0.6.9** · [下载 APK](../../releases) · [使用说明](使用说明.md)
 
 ## 兼容性
 
@@ -14,6 +14,10 @@ SevenDays 是一款离线的 Android 应用限时工具。为各个应用设置�
 ## 安装与更新
 
 在 [Releases](../../releases) 中下载对应版本的 .apk。已有旧版时，直接用同签名安装包覆盖更新；保留原应用数据可保留已有规则、当天用量和七天锁定截止时间。
+
+0.6.9 启用独立的固定发布签名。从 0.6.7 或 GitHub 上的 0.6.8 调试包切换时，需要卸载旧版再安装。卸载会清除现有规则、用量和锁定记录。安装 0.6.9 后，后续使用同一发布证书的版本可以覆盖更新。
+
+0.6.9 修复重复桌面事件使窗口检查失效的问题，并在首页和运行诊断中区分系统服务未绑定与已绑定、等待窗口检查的状态。
 
 0.6.8 优化到限退出体验：
 
@@ -33,8 +37,10 @@ SevenDays 是一款离线的 Android 应用限时工具。为各个应用设置�
 
     python3 build-apk.py
 
-默认以本机调试密钥生成 SevenDays-0.6.8-debug.apk。调试包不能覆盖使用不同签名的已有安装包。Windows 可运行 build-windows.bat。
+默认以本机调试密钥生成 SevenDays-0.6.9-debug.apk。调试包不能覆盖使用不同签名的已有安装包。Windows 可运行 build-windows.bat。
 
 使用自己的已有签名构建时，在本机设置 SEVENDAYS_KEYSTORE 和 SEVENDAYS_KEYSTORE_PASSWORD；按需设置 SEVENDAYS_KEY_ALIAS 和 SEVENDAYS_KEY_PASSWORD。不要提交签名文件或凭据。
+
+GitHub Actions 发版需要在仓库的 Actions Secrets 配置固定发布签名库的 SEVENDAYS_KEYSTORE_BASE64 和 SEVENDAYS_KEYSTORE_PASSWORD。签名库使用其他别名或单独的密钥密码时，同时配置 SEVENDAYS_KEY_ALIAS 或 SEVENDAYS_KEY_PASSWORD。流程会核对签名证书与 0.6.9 的发布证书一致后再发布。
 
 原生代码在 app/；native-home/ 生成离线首页；prototypes/orbit/ 是使用示例数据的独立演示。Android 检查仅在可丢弃的测试设备上运行。Three.js 和演示素材的许可随对应文件保存。

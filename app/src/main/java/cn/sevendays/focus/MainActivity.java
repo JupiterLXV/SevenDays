@@ -175,7 +175,7 @@ public final class MainActivity extends Activity {
     private void updateDevice(){if(deviceTitle!=null)deviceTitle.setText(device.title());if(deviceRom!=null)deviceRom.setText(device.rom());}
     private boolean batteryExempt(){return ((PowerManager)getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName());}
     private ProtectionRunState.Presentation protection(){
-        return ProtectionRunState.presentation(Diagnostics.authorization(this),GuardService.alive(),
+        return ProtectionRunState.presentation(Diagnostics.authorization(this),GuardService.isBound(),GuardService.alive(),
             store.corrupt||!store.writeError.isEmpty()||!PolicyOps.error.isEmpty()||GuardService.hasFault());
     }
     private String protectionMessage(ProtectionRunState.Presentation state){
@@ -189,7 +189,7 @@ public final class MainActivity extends Activity {
             case RUNNING:switchTab(1);break;
             case OFF:permissions();break;
             case UNKNOWN:openSettings(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));break;
-            case CONNECTING:GuardService.refresh();diagnosticDetails();break;
+            case CHECKING:case CONNECTING:GuardService.refresh();diagnosticDetails();break;
             case ISSUE:diagnosticDetails();break;
         }
     }

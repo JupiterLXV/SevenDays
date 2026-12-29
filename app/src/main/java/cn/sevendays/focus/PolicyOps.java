@@ -7,19 +7,22 @@ import android.content.*;
 import android.os.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class PolicyOps {
     private static final ExecutorService EXECUTOR=Executors.newSingleThreadExecutor(r->new Thread(r,"SevenDays-policy"));
+    private static final AtomicLong SYNC_VERSION=new AtomicLong();
     static ComponentName admin(Context c){return new ComponentName(c,AdminReceiver.class);}
     static DevicePolicyManager manager(Context c){return (DevicePolicyManager)c.getSystemService(Context.DEVICE_POLICY_SERVICE);}
     static boolean owner(Context c){try{DevicePolicyManager d=manager(c);return d!=null&&d.isDeviceOwnerApp(c.getPackageName());}catch(RuntimeException e){Diagnostics.event(c,"设备管理状态读取失败",e);return false;}}
     static boolean enabled(Context c){return Store.get(c).prefs.getBoolean("owner_enabled",false)&&owner(c);}
     static volatile String error="";
-    static void sync(Context c,boolean monitorAlive) {try{syncInternal(c,monitorAlive);}catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(c,error,e);}}
+    static void sync(Context c,boolean monitorAlive) {try{syncInternal(c,monitorAlive,SYNC_VERSION.incrementAndGet());}catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(c,error,e);}}
     static void syncAsync(Context c,boolean monitorAlive) {
         try {
             Store s=Store.get(c);
             if(!s.prefs.getBoolean("owner_enabled",false))return;
+            long version=SYNC_VERSION.incrementAndGet();
             if(s.corrupt){error="规则异常，保留现有管理策略";return;}
             long now=s.now();boolean locked=s.book.anyLocked(now);
             Set<String> want=new HashSet<>(), protect=new HashSet<>();
@@ -29,10 +32,10 @@ final class PolicyOps {
             }
             if(locked)protect.add(c.getPackageName());
             Context app=c.getApplicationContext();
-            EXECUTOR.execute(()->{try{applySnapshot(app,want,protect,locked);}catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(app,error,e);}});
+            EXECUTOR.execute(()->{try{applySnapshot(app,want,protect,locked,version);}catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(app,error,e);}});
         } catch(RuntimeException e){error="增强保护检查失败";Diagnostics.event(c,error,e);}
     }
-    private static void syncInternal(Context c,boolean monitorAlive) {
+    private static void syncInternal(Context c,boolean monitorAlive,long version) {
         if(!enabled(c))return;
         Store s=Store.get(c);if(s.corrupt){error="规则异常，保留现有管理策略";return;}long now=s.now();boolean locked=s.book.anyLocked(now);
         Set<String> want=new HashSet<>(), protect=new HashSet<>();
@@ -41,9 +44,11 @@ final class PolicyOps {
             if(s.book.locked(r.pkg,now))protect.add(r.pkg);
         }
         if(locked)protect.add(c.getPackageName());
-        applySnapshot(c,want,protect,locked);
+        applySnapshot(c,want,protect,locked,version);
     }
-    private static synchronized void applySnapshot(Context c,Set<String> want,Set<String> protect,boolean locked) {
+    private static synchronized void applySnapshot(Context c,Set<String> want,Set<String> protect,boolean locked,long version) {
+        // A queued pre-disconnect snapshot must not overwrite the policy applied on unbind.
+        if(version!=SYNC_VERSION.get())return;
         SharedPreferences prefs=c.getSharedPreferences("policy_v1",Context.MODE_PRIVATE);
         if(!prefs.getBoolean("owner_enabled",false)||!owner(c))return;
         DevicePolicyManager d=manager(c);ComponentName a=admin(c);

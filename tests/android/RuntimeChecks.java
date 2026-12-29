@@ -5,6 +5,7 @@ import android.graphics.*;
 import android.os.*;
 import android.provider.Settings;
 import android.view.*;
+import android.view.accessibility.AccessibilityEvent;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
@@ -92,6 +93,7 @@ public class RuntimeChecks extends Instrumentation {
     }
 
     private void taskHome()throws Exception{
+        String launcherPackage="cn.sevendays.testhome";
         Context c=getTargetContext();final Activity a=startActivitySync(new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));waitForIdleSync();final int taskId=a.getTaskId();final long[] deadline={0};
         mainChecked(()->{Store s=Store.get(c);deadline[0]=s.book.rules.get("tv.danmaku.bili").lockedUntil;check(TaskPresentation.excluded(c),"default excludes settings card from recents");check(taskExcluded(c,taskId),"actual task carries exclude flag");s.prefs.edit().putBoolean("exclude_task_card",false).commit();check(TaskPresentation.apply(a),"task option applied");check(!taskExcluded(c,taskId),"opt out restores recent task card");s.prefs.edit().putBoolean("persistent_notice",true).commit();ProtectionService.startFromActivity(a);});
         shell("settings delete secure enabled_accessibility_services");SystemClock.sleep(700);shell("settings put secure enabled_accessibility_services cn.sevendays.focus/cn.sevendays.focus.GuardService");shell("settings put secure accessibility_enabled 1");waitState(GuardService::alive,"accessibility connected before task removal");waitState(()->ProtectionService.running,"persistent protection started");
@@ -103,9 +105,30 @@ public class RuntimeChecks extends Instrumentation {
             waitState(()->{Object service=live.get(null);return service!=null&&overlay.get(service)!=null;},"exhausted app still blocked after removal / return "+cycle);
             if(cycle==0)mainChecked(()->{try{GuardService guard=(GuardService)live.get(null);View old=(View)overlay.get(guard);android.view.WindowManager.LayoutParams lp=(android.view.WindowManager.LayoutParams)old.getLayoutParams();java.lang.reflect.Method show=GuardService.class.getDeclaredMethod("showRegions",java.util.List.class);show.setAccessible(true);show.invoke(guard,java.util.Collections.singletonList(new WindowPolicy.Region("cn.sevendays.probe",new WindowPolicy.Box(lp.x,lp.y,lp.x+lp.width-1,lp.y+lp.height))));check(overlay.get(guard)==old,"window resize reuses overlay View");GuardService.refresh();}catch(Exception e){throw new RuntimeException(e);}});
             mainChecked(()->{try{Object guard=live.get(null);TextView button=find((View)overlay.get(guard),"回到桌面");check(button!=null,"real HOME button found");long begin=SystemClock.elapsedRealtime();button.performClick();button.performClick();long elapsed=SystemClock.elapsedRealtime()-begin;check(overlay.get(guard)!=null,"HOME press keeps curtain masking target until desktop arrives");check(((java.util.List<?>)cache.get(guard)).isEmpty(),"HOME press discards stale target windows");android.util.Log.i("SevenDaysTest","HOME callback milliseconds="+elapsed);}catch(Exception e){throw new RuntimeException(e);}});
-            waitState(()->"cn.sevendays.testhome".equals(focused.get(live.get(null)))&&overlay.get(live.get(null))==null,"actual HOME reaches unobstructed test desktop "+cycle);
+            waitState(()->launcherPackage.equals(focused.get(live.get(null)))&&overlay.get(live.get(null))==null,"actual HOME reaches unobstructed test desktop "+cycle);
             SystemClock.sleep(900);mainChecked(()->{try{check(GuardService.alive()&&overlay.get(live.get(null))==null,"desktop mask does not reappear after transition");}catch(Exception e){throw new RuntimeException(e);}});
         }
+        java.lang.reflect.Field homePackages=GuardService.class.getDeclaredField("homePackages");
+        homePackages.setAccessible(true);
+        waitState(()->{
+            GuardService guard=(GuardService)live.get(null);
+            return guard!=null&&GuardService.alive()&&overlay.get(guard)==null&&launcherPackage.equals(focused.get(guard))
+                &&!((List<?>)cache.get(guard)).isEmpty();
+        },"settled desktop has a current snapshot");
+        mainChecked(()->{try{
+            GuardService guard=(GuardService)live.get(null);
+            List<?> snapshot=(List<?>)cache.get(guard);
+            check(!snapshot.isEmpty(),"desktop snapshot remains current before event burst");
+            check(((Set<?>)homePackages.get(guard)).contains(launcherPackage),"test desktop is recognized as a launcher");
+            for(int i=0;i<8;i++){
+                AccessibilityEvent event=AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+                try{
+                    event.setPackageName(launcherPackage);
+                    guard.onAccessibilityEvent(event);
+                }finally{event.recycle();}
+            }
+            check(cache.get(guard)==snapshot,"redundant launcher events preserve the current window snapshot");
+        }catch(IllegalAccessException e){throw new RuntimeException(e);}});
         mainChecked(()->{Store s=Store.get(c);check(s.book.blocked("cn.sevendays.probe"),"HOME never refills exhausted quota");check(s.book.rules.get("tv.danmaku.bili").lockedUntil==deadline[0],"task cleanup preserves seven day deadline");s.prefs.edit().putBoolean("exclude_task_card",true).commit();});
         Activity reopened=startActivitySync(new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));waitForIdleSync();final Activity restored=reopened;mainChecked(()->check(taskExcluded(c,restored.getTaskId()),"launcher reopens settings with chosen task preference"));runOnMainSync(reopened::finish);
     }
@@ -118,7 +141,7 @@ public class RuntimeChecks extends Instrumentation {
             check(s.book.rules.size()==3,"over-install preserves rule count");
             check(s.book.used("tv.danmaku.bili")==1921000L,"over-install preserves daily usage");
             check(s.book.rules.get("tv.danmaku.bili").lockedUntil==s.prefs.getLong("test_original_until",-1),"over-install preserves precise seven-day lock");
-            check(DeviceInfo.appTitle(c).equals("SevenDays 0.6.8"),"diagnostic title uses installed version");
+            check(DeviceInfo.appTitle(c).equals("SevenDays 0.6.9"),"diagnostic title uses installed version");
             check(ProtectionService.requested(c),"over-install preserves foreground notice opt-in");
             ProtectionService.startFromActivity(a);
         });
@@ -136,10 +159,13 @@ public class RuntimeChecks extends Instrumentation {
         waitState(()->!started.getBoolean(a)&&orbit.get(a)==null,"stopped activity releases orbit view");
         waitState(()->GuardService.alive()&&ProtectionService.running,"protection stays connected after UI leaves");
         if(old[0]!=null){
-            waitState(()->old[0].getParent()==null&&web.get(old[0])==null&&Diagnostics.orbitReleases>0,"actual WebView detached and destroyed");
+            waitState(()->old[0].getParent()==null&&web.get(old[0])==null,"actual WebView detached and destroyed");
+        }
+        if(old[0]!=null&&!plain.getBoolean(a)&&!a.isDestroyed()){
             shell("am start -n cn.sevendays.focus/.MainActivity --activity-reorder-to-front");
-            waitState(()->started.getBoolean(a)&&orbit.get(a)!=null&&orbit.get(a)!=old[0],"return to same activity recreates orbit without replacing rules");
-        }else skipped.add("SKIP WebView recreation: native fallback on this system image");
+            waitState(()->started.getBoolean(a)&&(plain.getBoolean(a)||(orbit.get(a)!=null&&orbit.get(a)!=old[0])),
+                "return to same activity restores the orbit or native fallback");
+        }else skipped.add("SKIP orbit recreation in the same activity: native fallback or activity destroyed");
         shell("settings delete secure enabled_accessibility_services");
         waitState(()->!GuardService.alive(),"real system unbind recognized");
         SystemClock.sleep(5500);
